@@ -195,6 +195,7 @@ def patch_ilspy_artifacts(project):
                     patched.append((name, "Debug alias"))
 
     # 2) System.IO.Compression.CompressionLevel vs UnityEngine.CompressionLevel.
+    #    DeflateStream's constructor takes the System.IO enum, so qualify it.
     for name in sorted(os.listdir(scripts)):
         if not name.endswith(".cs"):
             continue
@@ -202,10 +203,10 @@ def patch_ilspy_artifacts(project):
         if "using System.IO.Compression;" in text and "using UnityEngine;" in text:
             code = re.sub(r"//[^\n]*", "", text)
             if re.search(r"(?<![.\w])CompressionLevel\b", code) and "using CompressionLevel = " not in text:
-                new_text = insert_alias(text, "using CompressionLevel = UnityEngine.CompressionLevel;")
+                new_text = re.sub(r"(?<![.\w])CompressionLevel\b", "System.IO.Compression.CompressionLevel", text)
                 if new_text != text:
                     save(name, new_text)
-                    patched.append((name, "CompressionLevel alias"))
+                    patched.append((name, "qualified CompressionLevel as System.IO.Compression.CompressionLevel"))
 
     # 3) Lambdas whose captured state was hoisted into a local function outside
     #    the lambda by ILSpy. Move EndKissing() back inside the KissMouth arm.
