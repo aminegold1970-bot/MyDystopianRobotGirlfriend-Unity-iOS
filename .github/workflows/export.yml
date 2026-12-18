@@ -55,7 +55,7 @@ jobs:
       - name: Inspect game with AssetRipper
         run: |
           set -euo pipefail
-          DLL="$(find arcli -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
+          DLL="$(find arcli/artifacts/bin -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
           echo "DLL=$DLL"
           APP="input/My Dystopian Robot Girlfriend.app"
           dotnet "$DLL" inspect "$APP" 2>&1 | tee inspect.log
@@ -63,7 +63,8 @@ jobs:
       - name: Export full Unity project
         run: |
           set -o pipefail
-          DLL="$(find arcli -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
+          DLL="$(find arcli/artifacts/bin -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
+          echo "DLL=$DLL"
           APP="input/My Dystopian Robot Girlfriend.app"
           mkdir -p output
           time dotnet "$DLL" export "$APP" \
