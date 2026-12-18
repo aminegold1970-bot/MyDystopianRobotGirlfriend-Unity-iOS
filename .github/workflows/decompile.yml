@@ -1,0 +1,72 @@
+name: Decompile GameAssembly.dll
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decompile:
+    name: Decompile managed GameAssembly.dll from Mac Mono build
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Fetch MDRG Mac Mono build
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_mac_build.py input
+
+      - name: Install ilspycmd
+        run: |
+          set -euo pipefail
+          dotnet tool install --global ilspycmd 2>&1 | tee ilspycmd-install.log
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          ilspycmd --version 2>&1 | tee ilspycmd-version.txt || true
+          ilspycmd --help 2>&1 | tee ilspycmd-help.txt || true
+
+      - name: Decompile GameAssembly.dll
+        run: |
+          set -uo pipefail
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          MANAGED="input/My Dystopian Robot Girlfriend.app/Contents/Resources/Data/Managed"
+          mkdir -p decompiled
+          cp "$MANAGED/GameAssembly.dll" "$MANAGED/GameAssembly.pdb" "$MANAGED/Assembly-CSharp.dll" decompiled/ 2>/dev/null || true
+          echo '--- single file decompile ---'
+          time ilspycmd "$MANAGED/GameAssembly.dll" > decompiled/GameAssembly.single.cs 2> decompile-single.err || true
+          wc -c decompiled/GameAssembly.single.cs decompile-single.err || true
+          tail -20 decompile-single.err || true
+          echo '--- project decompile ---'
+          time ilspycmd -p -o decompiled/GameAssemblyProject "$MANAGED/GameAssembly.dll" > decompile-project.log 2>&1 || true
+          tail -30 decompile-project.log || true
+          find decompiled/GameAssemblyProject -type f | wc -l || true
+          echo '--- API usage greps ---'
+          grep -n -E 'Addressables\.|Live2DCubismCore|DllImport|Application\.persistentDataPath|Screen\.|WebSocket' decompiled/GameAssembly.single.cs | head -80 > api-usage-grep.txt || true
+          cat api-usage-grep.txt
+
+      - name: Package decompiled output
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p dist
+          cp ilspycmd-install.log ilspycmd-version.txt ilspycmd-help.txt decompile-single.err decompile-project.log api-usage-grep.txt dist/ 2>/dev/null || true
+          if [ -d decompiled ]; then
+            (cd decompiled && zip -qry "$GITHUB_WORKSPACE/dist/gameassembly-decompiled.zip" .)
+          fi
+          ls -lh dist
+
+      - name: Upload decompiled artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdrg-gameassembly-decompiled
+          path: dist
+          if-no-files-found: warn
+          retention-days: 14
