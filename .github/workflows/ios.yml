@@ -415,6 +415,22 @@ jobs:
 
 
 
+      - name: Probe Addressables catalog and bundles (compile mode)
+        if: inputs.mode == 'compile' && steps.unity-import.outcome == 'success'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          UNITY="/Applications/Unity/Hub/Editor/$UNITY_VERSION/Unity.app/Contents/MacOS/Unity"
+          LOG="$RUNNER_TEMP/unity-probe.log"
+          echo "::notice title=Content probe::Extracting catalog and dumping StandaloneOSX bundle contents"
+          "$UNITY" -batchmode -quit -nographics -accept-apiupdate \
+            -logFile "$LOG" \
+            -buildTarget iOS \
+            -projectPath "$GITHUB_WORKSPACE/UnityProject" \
+            -executeMethod ContentProbe.Run
+          echo "Probe result files:"
+          ls -la UnityProject/content-probe || true
+
       - name: Summarize Unity compile errors
         if: always()
         run: |
@@ -456,9 +472,6 @@ jobs:
             -buildNumber "$IOS_BUILD_NUMBER"
             -targetOs "$IOS_TARGET_OS"
           )
-          if [ "$IOS_MODE" = "compile" ]; then
-            UNITY_ARGS+=(-executeMethod ContentProbe.Run)
-          fi
           UNITY_ARGS+=(-nographics)
           "$UNITY" "${UNITY_ARGS[@]}" &
           PID=$!

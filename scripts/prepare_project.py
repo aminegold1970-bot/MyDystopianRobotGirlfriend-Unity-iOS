@@ -22,6 +22,10 @@ EXPORT_PREFIX = "mdrg/ExportedProject/"
 DROP_PLUGIN_DLLS = {
     "UnityEngine.AdaptivePerformanceModule.dll",
     "UnityEngine.UnityConsentModule.dll",
+    # The player build stripped compiler-only members (AwaitOnCompleted) from
+    # UniTask's async method builders. The original project compiled UniTask
+    # from source; we restore the matching 2.5.11 source in overlay/ instead.
+    "UniTask.dll",
 }
 
 # Duplicate [assembly: AssemblyVersion] attributes from both decompiled
@@ -136,6 +140,124 @@ def patch_numerics_ambiguities(project):
     return patched
 
 
+def insert_alias(text, alias_line):
+    """Insert a using alias right before the first top-level type declaration."""
+    if alias_line in text:
+        return text
+    m = re.search(r"^(?:public |internal |static |sealed |abstract )*(?:class|struct|enum|interface)\b", text, re.M)
+    if not m:
+        return text
+    return text[:m.start()] + alias_line + "\n" + text[m.start():]
+
+
+def patch_ilspy_artifacts(project):
+    """Fix a handful of ILSpy decompilation scoping/ambiguity artifacts that
+    only appear when the decompiled sources are recompiled by Roslyn."""
+    scripts = os.path.join(project, "Assets", "Scripts", "GameAssembly")
+    patched = []
+    if not os.path.isdir(scripts):
+        return patched
+
+    def load(name):
+        return open(os.path.join(scripts, name), encoding="utf-8", errors="replace").read()
+
+    def save(name, text):
+        open(os.path.join(scripts, name), "w", encoding="utf-8", newline="").write(text)
+
+    # 1) `using System.Diagnostics;` + `using UnityEngine;` makes Debug ambiguous.
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".cs"):
+            continue
+        text = load(name)
+        if "using System.Diagnostics;" in text and "using UnityEngine;" in text:
+            code = re.sub(r"//[^\n]*", "", text)
+            if re.search(r"(?<![.\w])Debug\s*\.", code) and "using Debug = " not in text:
+                new_text = insert_alias(text, "using Debug = UnityEngine.Debug;")
+                if new_text != text:
+                    save(name, new_text)
+                    patched.append((name, "Debug alias"))
+
+    # 2) System.IO.Compression.CompressionLevel vs UnityEngine.CompressionLevel.
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".cs"):
+            continue
+        text = load(name)
+        if "using System.IO.Compression;" in text and "using UnityEngine;" in text:
+            code = re.sub(r"//[^\n]*", "", text)
+            if re.search(r"(?<![.\w])CompressionLevel\b", code) and "using CompressionLevel = " not in text:
+                new_text = insert_alias(text, "using CompressionLevel = UnityEngine.CompressionLevel;")
+                if new_text != text:
+                    save(name, new_text)
+                    patched.append((name, "CompressionLevel alias"))
+
+    # 3) Lambdas whose captured state was hoisted into a local function outside
+    #    the lambda by ILSpy. Move EndKissing() back inside the KissMouth arm.
+    end_kissing = (
+        "\t\tvoid EndKissing()\n"
+        "\t\t{\n"
+        "\t\t\tmemory.OnDeactivate -= EndKissing;\n"
+        "\t\t\tcaller.controller.Eyes.OpenEyes();\n"
+        "\t\t\tcaller.controller.Eyes.DisableBlinking = false;\n"
+        "\t\t}\n"
+    )
+    for name in ("CuddleBrainState.cs", "GenericFuckBrainState.cs", "NewInteractBrainState.cs"):
+        text = load(name)
+        if end_kissing not in text:
+            continue
+        if "memory.OnDeactivate += EndKissing;" not in text:
+            continue
+        body = text.replace("\r\n", "\n")
+        body = body.replace(end_kissing, "", 1)
+        anchor = "memory.OnDeactivate += EndKissing;"
+        a = body.index(anchor)
+        close = body.index("\n\t\t\t},", a)
+        body = body[:close + 1] + end_kissing + body[close + 1:]
+        save(name, body)
+        patched.append((name, "moved EndKissing local function into lambda"))
+
+    # 4) CowgirlBrainState: tuple element names dropped from the list2 declaration.
+    name = "CowgirlBrainState.cs"
+    text = load(name)
+    old = "List<(CowgirlReactions, long)> list2 = new List<(CowgirlReactions, long)>();"
+    new = "List<(CowgirlReactions request, long localizationId)> list2 = new List<(CowgirlReactions request, long localizationId)>();"
+    if old in text:
+        save(name, text.replace(old, new, 1))
+        patched.append((name, "named list2 tuple elements"))
+
+    # 5) ModsPopup: inner foreach variable `result` shadows the lambda parameter.
+    name = "ModsPopup.cs"
+    text = load(name)
+    old_decl = "foreach (MyFileBrowserSingleton.UploadResult.FileResult result in result.Results)"
+    if old_decl in text:
+        t = text.replace(old_decl, "foreach (MyFileBrowserSingleton.UploadResult.FileResult fileResult in result.Results)", 1)
+        t = t.replace("string fileName = Path.GetFileName(result.Path);", "string fileName = Path.GetFileName(fileResult.Path);", 1)
+        t = t.replace("ValidateTranslationFile(result.StringData,", "ValidateTranslationFile(fileResult.StringData,", 1)
+        if t != text:
+            save(name, t)
+            patched.append((name, "renamed shadowed result variable"))
+
+    # 6) GameStaticGui: avoid ZString's ReadOnlySpan/IBufferWriter API, which
+    #    ZString references from mscorlib in a way Roslyn can't resolve here.
+    name = "GameStaticGui.cs"
+    text = load(name)
+    old = (
+        "\t\tusing Utf16ValueStringBuilder stringBuilder = ZString.CreateStringBuilder(notNested: true);\n"
+        "\t\tstringBuilder.Append(_moneyMemory);\n"
+        "\t\tstringBuilder.Append(\"$ \");\n"
+        "\t\tstringBuilder.Append(status);\n"
+        "\t\tA_MoneyTextTextMeshProUGUI.SetText(stringBuilder);"
+    )
+    new = (
+        "\t\tstring text = _moneyMemory.ToString() + \"$ \" + status;\n"
+        "\t\tA_MoneyTextTextMeshProUGUI.SetText(text);"
+    )
+    if old in text:
+        save(name, text.replace(old, new, 1))
+        patched.append((name, "replaced ZString builder with plain string"))
+
+    return patched
+
+
 def overlay_tree(src_root, project):
     copied = 0
     if not os.path.isdir(src_root):
@@ -201,6 +323,10 @@ def main():
     numerics_patched = patch_numerics_ambiguities(project)
     for name, conflicts in numerics_patched:
         print("patched ambiguous Numerics usings in %s: %s" % (name, ", ".join(conflicts)))
+
+    ilspy_patched = patch_ilspy_artifacts(project)
+    for name, what in ilspy_patched:
+        print("patched %s: %s" % (name, what))
 
     overlay_copied = overlay_tree(os.path.join(repo_root, "overlay"), project)
     print("copied %d overlay files (Live2D iOS static library etc.)" % overlay_copied)
