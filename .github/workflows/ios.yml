@@ -1,0 +1,715 @@
+name: iOS unsigned IPA (native Unity port)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "compile = import + compile scripts only; build = also build iOS player, archive IPA and publish release"
+        required: false
+        type: choice
+        default: compile
+        options:
+          - compile
+          - build
+      export_run_id:
+        description: "Actions run ID that contains the mdrg-unity-export artifact"
+        required: false
+        default: "50213768991"
+      bundle_id:
+        description: Bundle identifier
+        required: false
+        default: com.incontinentcell.mdrg
+      version:
+        description: Marketing version
+        required: false
+        default: 0.97.12
+      build_number:
+        description: Build number
+        required: false
+        default: "1"
+      runner:
+        description: "macOS runner: macos-26-intel, macos-26, macos-15-intel, macos-15, macos-latest"
+        required: false
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26-intel
+          - macos-26
+          - macos-latest
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ inputs.mode || 'compile' }}
+  cancel-in-progress: false
+
+env:
+  UNITY_VERSION: "6000.3.8f1"
+  UNITY_CHANGESET: "1c7db571dde0"
+
+jobs:
+  build:
+    name: Unity iOS build and unsigned IPA
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 360
+    env:
+      RUNNER_LABEL: ${{ inputs.runner || 'macos-26-intel' }}
+      IOS_MODE: ${{ inputs.mode || 'compile' }}
+      EXPORT_RUN_ID: ${{ inputs.export_run_id || '50213768991' }}
+      IOS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.incontinentcell.mdrg' }}
+      IOS_BUNDLE_VERSION: ${{ inputs.version || '0.97.12' }}
+      IOS_BUILD_NUMBER: ${{ inputs.build_number || '1' }}
+      IOS_TARGET_OS: "13.0"
+      UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+      UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+      UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+
+    steps:
+
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          # Unity 2022.3 targets Xcode 15/16; newer images default to Xcode 26.
+          for candidate in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app; do
+            if [ -d "$candidate" ]; then
+              sudo xcode-select -s "$candidate"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Disable broken IconServices agent (macOS 26 Intel workaround)
+        if: runner.arch == 'X64'
+        run: |
+          set -uo pipefail
+          echo "iconservicesagent crash reports: $(ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -c '^iconservicesagent' || true)"
+          # actions/runner-images#14751: on macos-26-intel the per-user iconservicesagent
+          # crash-loops in Metal, so any synchronous NSWorkspace icon lookup (including
+          # Unity's DefaultImporter for PNG assets) hangs forever. Unloading and disabling
+          # the agent makes the lookup fail fast and fall back to a generic icon.
+          launchctl bootout "gui/$UID/com.apple.iconservices.iconservicesagent" 2>/dev/null || true
+          launchctl disable "gui/$UID/com.apple.iconservices.iconservicesagent" 2>/dev/null || true
+          echo "Per-user iconservicesagent unloaded/disabled for this job."
+
+      - name: Prepare Unity install directory
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "/Applications/Unity/Hub/Editor"
+          sudo chown -R "$(id -un):$(id -gn)" "/Applications/Unity/Hub/Editor"
+
+      - name: Restore Unity editor and CLI cache
+        id: unity-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /Applications/Unity/Hub/Editor/${{ env.UNITY_VERSION }}
+            ~/.unity
+          key: Unity-${{ env.UNITY_VERSION }}-iOS-${{ runner.arch }}-v2
+
+      - name: Restore Unity project Library cache
+        id: library-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: UnityProject/Library
+          key: Library-iOS-${{ runner.arch }}-${{ env.EXPORT_RUN_ID }}-${{ hashFiles('scripts/prepare_project.py', 'unity/**', 'overlay/**') }}-v2
+          restore-keys: |
+            Library-iOS-${{ runner.arch }}-
+
+      - name: Check Unity credentials
+        run: |
+          set -euo pipefail
+          if [ -z "${UNITY_LICENSE:-}" ] && { [ -z "${UNITY_EMAIL:-}" ] || [ -z "${UNITY_PASSWORD:-}" ]; }; then
+            echo "::error title=Unity credentials missing::Add UNITY_EMAIL and UNITY_PASSWORD repository secrets, or a UNITY_LICENSE .ulf secret."
+            exit 1
+          fi
+          echo "Unity credentials are present."
+
+      - name: Install Unity editor with iOS module
+        id: install
+        run: |
+          set -euo pipefail
+          EDITOR="/Applications/Unity/Hub/Editor/$UNITY_VERSION/Unity.app/Contents/MacOS/Unity"
+          if [ -x "$EDITOR" ]; then
+            echo "Using cached Unity $UNITY_VERSION editor."
+            exit 0
+          fi
+
+          mkdir -p "$HOME/.unity"
+          curl -fsSL https://public-cdn.cloud.unity3d.com/hub/prod/cli/install.sh -o "$HOME/.unity/install.sh"
+          UNITY_CLI_HOME="$HOME/.unity" bash "$HOME/.unity/install.sh"
+
+          mkdir -p "/Applications/Unity/Hub/Editor"
+          UNITY_CLI_HOME="$HOME/.unity" "$HOME/.unity/bin/unity" install-path --set "/Applications/Unity/Hub/Editor" --non-interactive
+
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then
+            UNITY_ARCH="arm64"
+          else
+            UNITY_ARCH="x86_64"
+          fi
+          echo "Installing Unity $UNITY_VERSION ($UNITY_CHANGESET) for $UNITY_ARCH with the iOS module."
+
+          UNITY_CLI_HOME="$HOME/.unity" "$HOME/.unity/bin/unity" install "$UNITY_VERSION" \
+            --changeset "$UNITY_CHANGESET" \
+            --module ios \
+            --architecture "$UNITY_ARCH" \
+            --child-modules \
+            --accept-eula --yes --non-interactive
+
+          if [ ! -x "$EDITOR" ]; then
+            echo "::error::Unity editor was not installed at $EDITOR"
+            exit 1
+          fi
+          echo "Unity editor installed."
+
+      - name: Activate Unity license
+        run: |
+          set -euo pipefail
+          LICENSE_DIR="/Library/Application Support/Unity"
+          ULF="$LICENSE_DIR/Unity_lic.ulf"
+          LOG="$RUNNER_TEMP/unity-activation.log"
+          sudo mkdir -p "$LICENSE_DIR"
+          sudo chmod -R 777 "$LICENSE_DIR"
+
+          if [ -n "${UNITY_LICENSE:-}" ]; then
+            printf '%s' "$UNITY_LICENSE" | tr -d '\r' | sudo tee "$ULF" >/dev/null
+            sudo chmod 666 "$ULF"
+            echo "Installed Unity_lic.ulf from the UNITY_LICENSE secret."
+          fi
+
+          if [ -z "${UNITY_EMAIL:-}" ] || [ -z "${UNITY_PASSWORD:-}" ]; then
+            if [ -f "$ULF" ]; then
+              echo "No account credentials supplied; using the .ulf license."
+              exit 0
+            fi
+            echo "::error title=Unity credentials missing::Set UNITY_EMAIL and UNITY_PASSWORD, or UNITY_LICENSE."
+            exit 1
+          fi
+
+          EDITOR_ROOT="/Applications/Unity/Hub/Editor/$UNITY_VERSION"
+          CLIENT=""
+          for candidate in \
+            "$EDITOR_ROOT/Unity.app/Contents/Frameworks/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Helpers/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Resources/Licensing/Client/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Resources/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Editor/Data/Resources/Licensing/Client/Unity.Licensing.Client"; do
+            if [ -x "$candidate" ]; then
+              CLIENT="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CLIENT" ]; then
+            CLIENT="$(find "$EDITOR_ROOT" -type f -name 'Unity.Licensing.Client' 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$CLIENT" ] || [ ! -x "$CLIENT" ]; then
+            echo "::error title=Unity licensing client missing::Unity.Licensing.Client was not found under $EDITOR_ROOT"
+            find "$EDITOR_ROOT" -maxdepth 6 -iname '*licens*' -print 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using Unity licensing client: $CLIENT ($("$CLIENT" --version 2>&1 | head -n 1 || true))"
+
+          CLIENT_HELP="$("$CLIENT" --help 2>&1 || true)"
+          CLIENT_FLAGS=(--activate-all)
+          if grep -q -- '--include-personal' <<< "$CLIENT_HELP"; then
+            CLIENT_FLAGS+=(--include-personal)
+          else
+            echo "This licensing client cannot request a Personal seat; expecting a paid subscription seat."
+          fi
+
+          # Normalize common secret-entry mistakes without ever printing the values.
+          EMAIL_CLEAN="$(printf '%s' "$UNITY_EMAIL" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+          PASS_CRLF="$(printf '%s' "$UNITY_PASSWORD" | tr -d '\r\n')"
+          PASS_TRIMMED="$(printf '%s' "$UNITY_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+          EMAIL_NOTE="unchanged"
+          if [ "$EMAIL_CLEAN" != "$UNITY_EMAIL" ]; then
+            EMAIL_NOTE="normalized (whitespace, line breaks, or surrounding quotes removed)"
+          fi
+          PASS_NOTE="unchanged"
+          if [ "$PASS_CRLF" != "$UNITY_PASSWORD" ]; then
+            PASS_NOTE="line breaks removed"
+          elif [ "$PASS_TRIMMED" != "$PASS_CRLF" ]; then
+            PASS_NOTE="leading/trailing whitespace or surrounding quotes detected"
+          fi
+          if grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' <<< "$EMAIL_CLEAN"; then
+            EMAIL_FORMAT="looks like an email address"
+          else
+            EMAIL_FORMAT="does not look like a plain email address"
+          fi
+          PASS_UPPER=no
+          PASS_LOWER=no
+          PASS_DIGIT=no
+          PASS_OTHER=no
+          PASS_SPACE=no
+          PASS_NONASCII=no
+          case "$PASS_CRLF" in *[A-Z]*) PASS_UPPER=yes ;; esac
+          case "$PASS_CRLF" in *[a-z]*) PASS_LOWER=yes ;; esac
+          case "$PASS_CRLF" in *[0-9]*) PASS_DIGIT=yes ;; esac
+          case "$PASS_CRLF" in *[!A-Za-z0-9]*) PASS_OTHER=yes ;; esac
+          case "$PASS_CRLF" in *[[:space:]]*) PASS_SPACE=yes ;; esac
+          if printf '%s' "$PASS_CRLF" | LC_ALL=C grep -q '[^ -~]'; then
+            PASS_NONASCII=yes
+          fi
+          if [ "$EMAIL_FORMAT" = "looks like an email address" ]; then
+            EMAIL_LOCAL="${EMAIL_CLEAN%@*}"
+            EMAIL_DOMAIN="${EMAIL_CLEAN#*@}"
+            MASKED_EMAIL="${EMAIL_LOCAL:0:2}***@${EMAIL_DOMAIN}"
+            echo "UNITY_EMAIL: $MASKED_EMAIL (length=${#UNITY_EMAIL}, $EMAIL_NOTE, $EMAIL_FORMAT)."
+          else
+            echo "UNITY_EMAIL: (hidden, length=${#UNITY_EMAIL}, $EMAIL_NOTE, $EMAIL_FORMAT)."
+          fi
+          echo "UNITY_PASSWORD: length=${#UNITY_PASSWORD}, $PASS_NOTE. Classes: uppercase=$PASS_UPPER lowercase=$PASS_LOWER digits=$PASS_DIGIT symbols=$PASS_OTHER spaces=$PASS_SPACE non-ascii=$PASS_NONASCII."
+
+          TRANSIENT_PATTERN='TimeoutPolicy did not complete|Access token is unavailable|entitlement groups and 0 free entitlements|License activation has failed|No valid Unity Editor license found|License is not active|ServiceUnavailable|timed out'
+          NO_SEAT_PATTERN='No seat available|No license activation found for this computer|No ULF license found'
+          INVALID_PATTERN='Invalid Credential|143\.002|Unauthorized|invalid (username|password|credentials)'
+          MAX_ATTEMPTS=4
+          ACTIVATE_FAILED=1
+          ACT_EMAIL="$EMAIL_CLEAN"
+          ACT_PASS="$PASS_CRLF"
+          for variant in 0 1; do
+            if [ "$variant" -eq 1 ]; then
+              if [ "$PASS_TRIMMED" = "$PASS_CRLF" ] || ! grep -qiE "$INVALID_PATTERN" "$LOG"; then
+                break
+              fi
+              echo "Retrying activation with trimmed/quotes-removed password formatting."
+              ACT_PASS="$PASS_TRIMMED"
+            fi
+            for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+              set +e
+              "$CLIENT" "${CLIENT_FLAGS[@]}" \
+                --username "$ACT_EMAIL" \
+                --password "$ACT_PASS" > "$LOG" 2>&1
+              ACTIVATE_CODE=$?
+              set -e
+              cat "$LOG"
+
+              if [ "$ACTIVATE_CODE" -eq 0 ] && ! grep -qiE "$NO_SEAT_PATTERN" "$LOG"; then
+                ACTIVATE_FAILED=0
+                break
+              fi
+              if grep -qiE "$NO_SEAT_PATTERN" "$LOG"; then
+                echo "::warning::Unity reports no available Personal seat for this account (attempt $attempt of $MAX_ATTEMPTS)."
+              fi
+              if grep -qiE "$INVALID_PATTERN" "$LOG"; then
+                break
+              fi
+              if [ "$attempt" -lt "$MAX_ATTEMPTS" ] && grep -qiE "$TRANSIENT_PATTERN" "$LOG"; then
+                DELAY=$((15 * (1 << (attempt - 1))))
+                echo "::warning::Unity activation hit a transient error (attempt $attempt of $MAX_ATTEMPTS); retrying in ${DELAY}s."
+                sleep "$DELAY"
+                continue
+              fi
+              break
+            done
+            if [ "$ACTIVATE_FAILED" -eq 0 ]; then
+              break
+            fi
+          done
+
+          if [ "$ACTIVATE_FAILED" -ne 0 ]; then
+            if grep -qiE 'two.?factor|2fa|verification code|verify your|authenticator|unauthorized|invalid (username|password|credentials)|Invalid Credential|143\.002' "$LOG"; then
+              echo "::error title=Unity activation rejected::Unity rejected the credentials for ${MASKED_EMAIL:-the configured UNITY_EMAIL} (Invalid Credential 143.002). Verify the Unity ID email/password at https://id.unity.com (if the account was created with Google/Apple/Microsoft, set a password at https://id.unity.com/en/password/new; accounts with 2FA or social-only sign-in cannot use password activation). Then re-enter UNITY_EMAIL and UNITY_PASSWORD. Alternatively add a UNITY_LICENSE .ulf secret."
+            elif grep -qiE 'no (available )?seats|seat is not available|LICENSE_LIMIT|maximum number of' "$LOG"; then
+              echo "::error title=Unity activation has no seat::No Personal seat is available for this account. Release stale seats at https://id.unity.com or re-run the job."
+            else
+              echo "::error title=Unity activation failed::Check the Unity account credentials, seat availability, and 2FA, or supply a UNITY_LICENSE .ulf secret. See the log above."
+            fi
+            if [ -f "$ULF" ]; then
+              echo "::warning title=Unity account activation failed::Continuing with the pre-supplied .ulf license."
+              exit 0
+            fi
+            exit 1
+          fi
+
+          if ! grep -qiE 'ASSIGN_SEAT|assign|entitlement|Serial number assigned' "$LOG"; then
+            echo "::warning::The licensing client exited successfully but no seat assignment was visible in its output."
+          fi
+          echo "Unity license activated."
+
+
+      - name: Download Unity export artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mdrg-unity-export
+          run-id: ${{ env.EXPORT_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifacts/mdrg-unity-export
+
+      - name: Prepare Unity project from AssetRipper export
+        id: prepare
+        run: |
+          set -euo pipefail
+          ls -lh artifacts/mdrg-unity-export | head -n 20
+          python3 scripts/prepare_project.py artifacts/mdrg-unity-export/mdrg-unity-export.zip UnityProject | tee prepare.log
+          echo "Prepared UnityProject: $(find UnityProject/Assets -type f | wc -l | tr -d ' ') files under Assets"
+
+      - name: Unity import project and compile scripts
+        id: unity-import
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          UNITY="/Applications/Unity/Hub/Editor/$UNITY_VERSION/Unity.app/Contents/MacOS/Unity"
+          LOG="$RUNNER_TEMP/unity-import.log"
+          echo "::notice title=Unity import::Importing project and compiling scripts on $RUNNER_LABEL (log: $LOG)"
+          UNITY_ARGS=(
+            -batchmode
+            -quit
+            -accept-apiupdate
+            -logFile "$LOG"
+            -buildTarget iOS
+            -projectPath "$GITHUB_WORKSPACE/UnityProject"
+          )
+          UNITY_ARGS+=(-nographics)
+          "$UNITY" "${UNITY_ARGS[@]}" &
+          PID=$!
+          (
+            sampled=0
+            while kill -0 "$PID" 2>/dev/null; do
+              sleep 15
+              STAMP=$(date -u +%H:%M:%S)
+              AGE=0
+              if [ -f "$LOG" ]; then
+                AGE=$(( $(date +%s) - $(stat -f %m "$LOG" 2>/dev/null || echo 0) ))
+                echo "--- $STAMP still importing (log idle ${AGE}s); last log lines:"
+                tail -n 3 "$LOG" 2>/dev/null | sed 's/^/    /' || true
+                if [ "$AGE" -ge 90 ] && [ "$sampled" -eq 0 ]; then
+                  sampled=1
+                  echo "--- $STAMP no log progress for ${AGE}s; process snapshot:"
+                  ps -axo pid,ppid,%cpu,etime,command 2>/dev/null | grep -Ei 'Unity|bee_backend|netcorerun|dotnet|il2cpp' | grep -v grep | head -n 12 | sed 's/^/    /' || true
+                  sample "$PID" 2 -file "$RUNNER_TEMP/unity-sample.txt" >/dev/null 2>&1 || true
+                fi
+              else
+                echo "--- $STAMP still importing; Unity log not created yet"
+              fi
+              if [ "$AGE" -ge 720 ]; then
+                echo "::error title=Unity import stalled::No Unity log progress for ${AGE}s; stopping hung Unity process $PID."
+                kill -TERM "$PID" 2>/dev/null || true
+                sleep 3
+                kill -KILL "$PID" 2>/dev/null || true
+                exit 124
+              fi
+            done
+          ) &
+          HB=$!
+          CODE=0
+          if wait "$PID"; then CODE=0; else CODE=$?; fi
+          kill "$HB" 2>/dev/null || true
+          wait "$HB" 2>/dev/null || true
+          if [ "$CODE" -ne 0 ]; then
+            echo "::error title=Unity import failed::Unity exited with code $CODE while importing scripts/assets."
+            tail -n 120 "$LOG" || true
+            exit "$CODE"
+          fi
+          echo "::notice title=Unity import complete::Project imported and scripts compiled; starting iOS player build."
+
+
+
+      - name: Summarize Unity compile errors
+        if: always()
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/unity-import.log"
+          if [ -f "$LOG" ]; then
+            echo "### Unity compile errors (unity-import.log)"
+            grep -n -E 'error CS[0-9]+|Scripts have compiler errors|Compilation failed' "$LOG" | head -n 300 || true
+            echo "### Script compilation summary"
+            grep -n -E 'Compiling|CompileScripts|Assembly-CSharp' "$LOG" | tail -n 40 || true
+          else
+            echo "unity-import.log was not created"
+          fi
+
+      - name: Unity build iOS player (IL2CPP + shaders)
+        if: inputs.mode == 'build'
+        id: unity
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          UNITY="/Applications/Unity/Hub/Editor/$UNITY_VERSION/Unity.app/Contents/MacOS/Unity"
+          OUT="$GITHUB_WORKSPACE/build/iOS"
+          LOG="$RUNNER_TEMP/unity-build.log"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          echo "::notice title=Unity build::Building iOS player with IL2CPP and stripped Metal shader variants on $RUNNER_LABEL (log: $LOG)"
+          UNITY_ARGS=(
+            -batchmode
+            -quit
+            -accept-apiupdate
+            -logFile "$LOG"
+            -buildTarget iOS
+            -projectPath "$GITHUB_WORKSPACE/UnityProject"
+            -executeMethod iOSBuild.Build
+            -buildPath "$OUT"
+            -customBuildPath "$OUT"
+            -bundleId "$IOS_BUNDLE_ID"
+            -bundleVersion "$IOS_BUNDLE_VERSION"
+            -buildNumber "$IOS_BUILD_NUMBER"
+            -targetOs "$IOS_TARGET_OS"
+          )
+          UNITY_ARGS+=(-nographics)
+          "$UNITY" "${UNITY_ARGS[@]}" &
+          PID=$!
+          (
+            while kill -0 "$PID" 2>/dev/null; do
+              sleep 15
+              STAMP=$(date -u +%H:%M:%S)
+              AGE=0
+              if [ -f "$LOG" ]; then
+                AGE=$(( $(date +%s) - $(stat -f %m "$LOG" 2>/dev/null || echo 0) ))
+                echo "--- $STAMP still building (log idle ${AGE}s); last log lines:"
+                tail -n 3 "$LOG" 2>/dev/null | sed 's/^/    /' || true
+                if [ "$AGE" -ge 720 ]; then
+                  echo "::error title=Unity build stalled::No Unity log progress for ${AGE}s; stopping hung Unity process $PID."
+                  kill -TERM "$PID" 2>/dev/null || true
+                  sleep 3
+                  kill -KILL "$PID" 2>/dev/null || true
+                  exit 124
+                fi
+              else
+                echo "--- $STAMP still building; Unity log not created yet"
+              fi
+            done
+          ) &
+          HB=$!
+          BUILD_CODE=0
+          if wait "$PID"; then BUILD_CODE=0; else BUILD_CODE=$?; fi
+          kill "$HB" 2>/dev/null || true
+          wait "$HB" 2>/dev/null || true
+
+          if [ "$BUILD_CODE" -ne 0 ]; then
+            echo "::error title=Unity build failed::Unity exited with code $BUILD_CODE. See the log tail below."
+            tail -n 160 "$LOG" || true
+            exit "$BUILD_CODE"
+          fi
+          if [ ! -d "$OUT/Unity-iPhone.xcodeproj" ]; then
+            echo "::error title=Unity build failed::Unity-iPhone.xcodeproj was not exported to $OUT"
+            tail -n 160 "$LOG" || true
+            find "$OUT" -maxdepth 2 -print || true
+            exit 1
+          fi
+          echo "xcode_dir=$OUT" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Unity build complete::Exported Xcode project to $OUT"
+
+      - name: Add Info.plist metadata
+        if: inputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.unity.outputs.xcode_dir }}"
+          PLIST="$PROJECT_DIR/Unity-iPhone/Info.plist"
+          if [ ! -f "$PLIST" ] && [ -f "$PROJECT_DIR/Info.plist" ]; then
+            PLIST="$PROJECT_DIR/Info.plist"
+          fi
+          if [ ! -f "$PLIST" ]; then
+            echo "::error::Info.plist was not found under $PROJECT_DIR"
+            find "$PROJECT_DIR" -maxdepth 3 -name "Info.plist" -print || true
+            exit 1
+          fi
+          set_bool() {
+            /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Add :$1 bool $2" "$PLIST"
+          }
+          set_bool ITSAppUsesNonExemptEncryption false
+          set_bool UIStatusBarHidden true
+          set_bool UIViewControllerBasedStatusBarAppearance false
+          set_bool UIRequiresFullScreen true
+          set_bool CADisableMinimumFrameDurationOnPhone true
+          echo "Orientations:"
+          /usr/libexec/PlistBuddy -c "Print :UISupportedInterfaceOrientations" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Print :UISupportedInterfaceOrientations~ipad" "$PLIST" || true
+
+      - name: Archive unsigned app
+        if: inputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.unity.outputs.xcode_dir }}"
+          ARCHIVE="$RUNNER_TEMP/MDRG.xcarchive"
+          LOG="$RUNNER_TEMP/xcodebuild.log"
+          rm -rf "$ARCHIVE"
+          echo "Schemes:"
+          xcodebuild -project "$PROJECT_DIR/Unity-iPhone.xcodeproj" -list
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT_DIR/Unity-iPhone.xcodeproj" \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            archive 2>&1 | tee "$LOG"
+          echo "Archive created at $ARCHIVE"
+
+      - name: Package unsigned IPA
+        if: inputs.mode == 'build'
+        id: package
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/MDRG.xcarchive"
+          APP=$(find "$ARCHIVE/Products/Applications" -maxdepth 1 -name "*.app" -print -quit)
+          if [ -z "$APP" ]; then
+            echo "::error::No .app bundle was produced in the archive."
+            find "$ARCHIVE" -maxdepth 4 -print || true
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          IPA="$RUNNER_TEMP/MDRG-unsigned.ipa"
+          rm -f "$IPA"
+          (cd "$RUNNER_TEMP" && /usr/bin/zip -qry -X "$IPA" Payload)
+          echo "ipa=$IPA" >> "$GITHUB_OUTPUT"
+          ls -lh "$IPA"
+
+      - name: Upload unsigned IPA
+        if: inputs.mode == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MDRG-iOS-unsigned
+          path: ${{ runner.temp }}/MDRG-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload unsigned IPA to GitHub Releases
+        if: inputs.mode == 'build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_TAG: ios-build-${{ github.run_number }}
+          IPA_VERSION: ${{ env.IOS_BUNDLE_VERSION }}
+          IPA_BUILD_NUMBER: ${{ env.IOS_BUILD_NUMBER }}
+        run: |
+          set -euo pipefail
+          IPA="${{ steps.package.outputs.ipa }}"
+          if [ ! -f "$IPA" ]; then
+            echo "::error::IPA not found at $IPA"
+            exit 1
+          fi
+          if gh release view "$IPA_TAG" >/dev/null 2>&1; then
+            gh release upload "$IPA_TAG" "$IPA" --clobber
+          else
+            gh release create "$IPA_TAG" "$IPA" \
+              --target "$GITHUB_SHA" \
+              --title "My Dystopian Robot Girlfriend iOS v${IPA_VERSION} (build ${IPA_BUILD_NUMBER}) - unsigned" \
+              --notes "Unsigned iOS IPA built from commit ${GITHUB_SHA} by workflow run ${GITHUB_RUN_ID}." \
+              --prerelease
+          fi
+          echo "Release: $IPA_TAG"
+
+      - name: Upload Unity diagnostics logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-diagnostics-logs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/unity-*.log
+            ${{ runner.temp }}/unity-sample.txt
+            prepare.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Save Unity project Library cache
+        if: always() && steps.prepare.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: UnityProject/Library
+          key: ${{ steps.library-cache.outputs.cache-primary-key }}
+
+      - name: Save Unity editor and CLI cache
+        if: always() && steps.install.outcome == 'success' && steps.unity-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /Applications/Unity/Hub/Editor/${{ env.UNITY_VERSION }}
+            ~/.unity
+          key: ${{ steps.unity-cache.outputs.cache-primary-key }}
+
+      - name: Return Unity license seat
+        if: always()
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          if [ -n "${UNITY_LICENSE:-}" ] || [ -z "${UNITY_EMAIL:-}" ] || [ -z "${UNITY_PASSWORD:-}" ]; then
+            echo "No account-based Personal license seat to return."
+            exit 0
+          fi
+
+          EDITOR_ROOT="/Applications/Unity/Hub/Editor/$UNITY_VERSION"
+          EDITOR="$EDITOR_ROOT/Unity.app/Contents/MacOS/Unity"
+          CLIENT=""
+          for candidate in \
+            "$EDITOR_ROOT/Unity.app/Contents/Frameworks/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Helpers/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Resources/Licensing/Client/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Unity.app/Contents/Resources/Unity.Licensing.Client" \
+            "$EDITOR_ROOT/Editor/Data/Resources/Licensing/Client/Unity.Licensing.Client"; do
+            if [ -x "$candidate" ]; then
+              CLIENT="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CLIENT" ]; then
+            CLIENT="$(find "$EDITOR_ROOT" -type f -name 'Unity.Licensing.Client' 2>/dev/null | head -n 1 || true)"
+          fi
+
+          RETURN_LOG="$RUNNER_TEMP/unity-license-return.log"
+          RETURNED=0
+          if [ -n "$CLIENT" ] && [ -x "$CLIENT" ]; then
+            "$CLIENT" --return-ulf > "$RETURN_LOG" 2>&1 || true
+            cat "$RETURN_LOG"
+            if ! grep -qiE 'Ulf license file not found' "$RETURN_LOG"; then
+              RETURNED=1
+            fi
+          fi
+
+          if [ "$RETURNED" -eq 0 ] && [ -x "$EDITOR" ] && [ -d "$GITHUB_WORKSPACE/UnityProject" ]; then
+            echo "Returning the Personal license seat through the Unity Editor."
+            "$EDITOR" \
+              -batchmode \
+              -nographics \
+              -quit \
+              -returnlicense \
+              -username "$UNITY_EMAIL" \
+              -password "$UNITY_PASSWORD" \
+              -projectPath "$GITHUB_WORKSPACE/UnityProject" \
+              -logFile - 2>&1 | tee "$RETURN_LOG" || true
+            if grep -qiE 'Successfully returned the entitlement license|License has been returned|Successfully returned ULF license' "$RETURN_LOG"; then
+              RETURNED=1
+            fi
+          fi
+
+          if [ "$RETURNED" -eq 1 ]; then
+            echo "Unity license seat returned."
+          else
+            echo "::warning title=Unity license return failed::The Personal seat may still be held. Release stale seats at https://id.unity.com so later runs can activate."
+          fi
+
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "## My Dystopian Robot Girlfriend - native Unity iOS port"
+            echo ""
+            echo "- Mode: \`${{ env.IOS_MODE }}\`"
+            echo "- Runner: \`$RUNNER_OS\` / \`$RUNNER_LABEL\`"
+            echo "- Unity: \`$UNITY_VERSION\` (changeset \`$UNITY_CHANGESET\`)"
+            echo "- Export run: \`$EXPORT_RUN_ID\`"
+            echo "- Xcode: $(xcodebuild -version | head -n 1)"
+            echo "- Bundle ID: \`$IOS_BUNDLE_ID\`"
+            echo "- Version: \`$IOS_BUNDLE_VERSION ($IOS_BUILD_NUMBER)\`"
+            echo "- Minimum iOS: \`$IOS_TARGET_OS\`"
+            if [ -f "$RUNNER_TEMP/MDRG-unsigned.ipa" ]; then
+              echo "- IPA size: $(du -h "$RUNNER_TEMP/MDRG-unsigned.ipa" | cut -f 1)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
