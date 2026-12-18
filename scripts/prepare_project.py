@@ -93,6 +93,49 @@ def enable_editor_for_plugins(project):
     return patched
 
 
+# Names that exist in both UnityEngine and System.Numerics. ILSpy emits
+# `using System.Numerics;` for explicit System.Numerics references but leaves
+# Vector3/Vector2 etc. unqualified, which makes the C# compiler report CS0104.
+NUMERICS_CONFLICTS = (
+    "Vector2", "Vector3", "Vector4", "Quaternion", "Plane",
+    "Matrix3x2", "Matrix4x4", "Complex",
+)
+
+
+def patch_numerics_ambiguities(project):
+    scripts = os.path.join(project, "Assets", "Scripts", "GameAssembly")
+    patched = []
+    if not os.path.isdir(scripts):
+        return patched
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".cs"):
+            continue
+        path = os.path.join(scripts, name)
+        text = open(path, encoding="utf-8", errors="replace").read()
+        if "using System.Numerics;" not in text or "using UnityEngine;" not in text:
+            continue
+        # Strip string literals/comments only coarsely: unqualified token at a
+        # word boundary that is not preceded by a dot (i.e. not qualified).
+        conflicts = []
+        code = re.sub(r"//[^\n]*", "", text)
+        for ident in NUMERICS_CONFLICTS:
+            if re.search(r"(?<![.\w])" + ident + r"\b", code):
+                if ("using %s = " % ident) not in text:
+                    conflicts.append(ident)
+        if not conflicts:
+            continue
+        aliases = "".join("using %s = UnityEngine.%s;\n" % (c, c) for c in conflicts)
+        # Insert aliases right before the first namespace/class/using alias.
+        m = re.search(r"^(?:public |internal |static |sealed |abstract )*(?:class|struct|enum|interface)\b", text, re.M)
+        if not m:
+            continue
+        new_text = text[:m.start()] + aliases + text[m.start():]
+        if new_text != text:
+            open(path, "w", encoding="utf-8", newline="").write(new_text)
+            patched.append((name, conflicts))
+    return patched
+
+
 def overlay_tree(src_root, project):
     copied = 0
     if not os.path.isdir(src_root):
@@ -154,6 +197,10 @@ def main():
 
     patched = enable_editor_for_plugins(project)
     print("enabled Editor platform for %d plugin metas" % patched)
+
+    numerics_patched = patch_numerics_ambiguities(project)
+    for name, conflicts in numerics_patched:
+        print("patched ambiguous Numerics usings in %s: %s" % (name, ", ".join(conflicts)))
 
     overlay_copied = overlay_tree(os.path.join(repo_root, "overlay"), project)
     print("copied %d overlay files (Live2D iOS static library etc.)" % overlay_copied)

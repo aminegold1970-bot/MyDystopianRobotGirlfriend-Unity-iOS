@@ -120,8 +120,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: UnityProject/Library
-          key: Library-iOS-${{ runner.arch }}-${{ env.EXPORT_RUN_ID }}-${{ hashFiles('scripts/prepare_project.py', 'unity/**', 'overlay/**') }}-v2
+          key: Library-iOS-${{ runner.arch }}-${{ env.EXPORT_RUN_ID }}-v3
           restore-keys: |
+            Library-iOS-${{ runner.arch }}-${{ env.EXPORT_RUN_ID }}-
             Library-iOS-${{ runner.arch }}-
 
       - name: Check Unity credentials
@@ -455,6 +456,9 @@ jobs:
             -buildNumber "$IOS_BUILD_NUMBER"
             -targetOs "$IOS_TARGET_OS"
           )
+          if [ "$IOS_MODE" = "compile" ]; then
+            UNITY_ARGS+=(-executeMethod ContentProbe.Run)
+          fi
           UNITY_ARGS+=(-nographics)
           "$UNITY" "${UNITY_ARGS[@]}" &
           PID=$!
@@ -606,6 +610,15 @@ jobs:
               --prerelease
           fi
           echo "Release: $IPA_TAG"
+
+      - name: Upload content probe results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: content-probe-${{ github.run_attempt }}
+          path: UnityProject/content-probe
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Unity diagnostics logs
         if: always()
