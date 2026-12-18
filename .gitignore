@@ -1,0 +1,9 @@
+input/
+output/
+dist/
+arcli/
+*.log
+*.zip
+mdrg-mac.zip
+.DS_Store
+__pycache__/

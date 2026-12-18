@@ -1,0 +1,126 @@
+name: AssetRipper export (Mac Mono)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdrg-export-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  export:
+    name: Download Mac Mono build and export Unity project
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      ASSETRIPPER_LOAD_WORKERS: "2"
+      ASSETRIPPER_EXPORT_WORKERS: "2"
+      ASSETRIPPER_UNPACK_WORKERS: "1"
+      ASSETRIPPER_JOB_WORKERS: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show runner info
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.memsize hw.ncpu
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Clone and build AssetRipper CLI
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/MeikoMei16/AssetRipper-CLI.git arcli
+          cd arcli
+          dotnet build AssetRipperCLI.slnx -c Release 2>&1 | tee "$GITHUB_WORKSPACE/arcli-build.log"
+          find . -name 'AssetRipper.Tools.ExportRunner.dll' -print
+
+      - name: Fetch MDRG 0.97.12 Mac Mono build
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_mac_build.py input 2>&1 | tee fetch.log
+          du -sh input
+          ls -la "input/My Dystopian Robot Girlfriend.app/Contents/Resources/Data/Managed/GameAssembly.dll"
+          shasum -a 256 mdrg-mac.zip | tee zip-sha256.txt
+
+      - name: Inspect game with AssetRipper
+        run: |
+          set -euo pipefail
+          DLL="$(find arcli -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
+          echo "DLL=$DLL"
+          APP="input/My Dystopian Robot Girlfriend.app"
+          dotnet "$DLL" inspect "$APP" 2>&1 | tee inspect.log
+
+      - name: Export full Unity project
+        run: |
+          set -o pipefail
+          DLL="$(find arcli -name 'AssetRipper.Tools.ExportRunner.dll' | head -n 1)"
+          APP="input/My Dystopian Robot Girlfriend.app"
+          mkdir -p output
+          time dotnet "$DLL" export "$APP" \
+            --output output/mdrg \
+            --profile full-project \
+            --recursive-unpack off 2>&1 | tee export.log
+
+      - name: Summarize export
+        if: always()
+        run: |
+          set -uo pipefail
+          echo '--- output tree ---'
+          ls -la output 2>/dev/null || true
+          du -sh output/mdrg/* 2>/dev/null | sort -h | tail -30 || true
+          echo '--- summary.txt ---'
+          cat output/mdrg/summary.txt 2>/dev/null || true
+          echo '--- manifest head ---'
+          head -c 4000 output/mdrg/export-manifest.json 2>/dev/null || true
+          echo
+          echo '--- failed assets ---'
+          head -c 4000 output/mdrg/failed-assets.json 2>/dev/null || true
+          echo
+          echo '--- counts ---'
+          find output/mdrg -type f 2>/dev/null | wc -l || true
+          find output/mdrg/Assets -name '*.cs' 2>/dev/null | wc -l || true
+          find output/mdrg/Assets -name '*.unity' 2>/dev/null | wc -l || true
+          find output/mdrg/Assets -name '*.prefab' 2>/dev/null | wc -l || true
+          find output/mdrg/Assets -name '*.dll' 2>/dev/null | wc -l || true
+          echo '--- top-level Assets dirs ---'
+          ls -la output/mdrg/Assets 2>/dev/null | head -50 || true
+          echo '--- Plugins sample ---'
+          ls -la output/mdrg/Assets/Plugins 2>/dev/null | head -40 || true
+          echo '--- Scripts sample ---'
+          find output/mdrg/Assets/Scripts -maxdepth 3 -type f 2>/dev/null | head -40 || true
+          echo '--- log tail ---'
+          tail -60 export.log 2>/dev/null || true
+
+      - name: Package export
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p dist
+          cp inspect.log export.log arcli-build.log fetch.log zip-sha256.txt dist/ 2>/dev/null || true
+          cp output/mdrg/summary.txt output/mdrg/export-manifest.json output/mdrg/failed-assets.json output/mdrg/export-plan.json dist/ 2>/dev/null || true
+          if [ -d output/mdrg/Assets/Scripts ] || [ -d output/mdrg/Assets/Plugins ]; then
+            (cd output/mdrg && zip -qry "$GITHUB_WORKSPACE/dist/scripts-and-plugins.zip" Assets/Scripts Assets/Plugins ProjectSettings Packages 2>/dev/null || true)
+          fi
+          if [ -d output/mdrg ]; then
+            (cd output && zip -qry "$GITHUB_WORKSPACE/dist/mdrg-unity-export.zip" mdrg) || true
+          fi
+          ls -lh dist
+
+      - name: Upload export artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdrg-unity-export
+          path: dist
+          if-no-files-found: warn
+          retention-days: 14
