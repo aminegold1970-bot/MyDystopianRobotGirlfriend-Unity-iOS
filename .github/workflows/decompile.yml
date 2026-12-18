@@ -2,15 +2,21 @@ name: Decompile GameAssembly.dll
 
 on:
   workflow_dispatch:
+    inputs:
+      export_run_id:
+        description: "Run ID containing mdrg-unity-export artifact"
+        required: false
+        default: "50210433023"
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   decompile:
-    name: Decompile managed GameAssembly.dll from Mac Mono build
+    name: Decompile managed GameAssembly.dll from exported Mac build
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -19,10 +25,22 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Fetch MDRG Mac Mono build
+      - name: Download exported project artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mdrg-unity-export
+          run-id: ${{ inputs.export_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifacts
+
+      - name: Extract exported project
         run: |
           set -euo pipefail
-          python3 scripts/fetch_mac_build.py input
+          ls -lh artifacts
+          mkdir -p export
+          unzip -q artifacts/mdrg-unity-export.zip -d export
+          ls -la export/mdrg
+          ls -la export/mdrg/ExportedProject/Assets/Plugins/GameAssembly.dll
 
       - name: Install ilspycmd
         run: |
@@ -32,24 +50,35 @@ jobs:
           ilspycmd --version 2>&1 | tee ilspycmd-version.txt || true
           ilspycmd --help 2>&1 | tee ilspycmd-help.txt || true
 
-      - name: Decompile GameAssembly.dll
+      - name: Prepare reference directory
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          cp -R export/mdrg/ExportedProject/Assets/Plugins/. work/
+          ls work | wc -l
+          ls -la work/GameAssembly.dll
+
+      - name: Decompile GameAssembly.dll to project
         run: |
           set -uo pipefail
           export PATH="$PATH:$HOME/.dotnet/tools"
-          MANAGED="input/My Dystopian Robot Girlfriend.app/Contents/Resources/Data/Managed"
           mkdir -p decompiled
-          cp "$MANAGED/GameAssembly.dll" "$MANAGED/GameAssembly.pdb" "$MANAGED/Assembly-CSharp.dll" decompiled/ 2>/dev/null || true
           echo '--- single file decompile ---'
-          time ilspycmd "$MANAGED/GameAssembly.dll" > decompiled/GameAssembly.single.cs 2> decompile-single.err || true
+          time ilspycmd work/GameAssembly.dll > decompiled/GameAssembly.single.cs 2> decompile-single.err || true
           wc -c decompiled/GameAssembly.single.cs decompile-single.err || true
           tail -20 decompile-single.err || true
           echo '--- project decompile ---'
-          time ilspycmd -p -o decompiled/GameAssemblyProject "$MANAGED/GameAssembly.dll" > decompile-project.log 2>&1 || true
-          tail -30 decompile-project.log || true
-          find decompiled/GameAssemblyProject -type f | wc -l || true
+          time ilspycmd -p -o decompiled/GameAssemblyProject work/GameAssembly.dll -r work > decompile-project.log 2>&1 || true
+          tail -40 decompile-project.log || true
+          echo '--- counts ---'
+          find decompiled/GameAssemblyProject -type f 2>/dev/null | wc -l || true
+          find decompiled/GameAssemblyProject -name '*.cs' 2>/dev/null | wc -l || true
+          du -sh decompiled/GameAssemblyProject decompiled/GameAssembly.single.cs 2>/dev/null || true
+          echo '--- sample files ---'
+          find decompiled/GameAssemblyProject -name '*.cs' 2>/dev/null | head -40 || true
           echo '--- API usage greps ---'
-          grep -n -E 'Addressables\.|Live2DCubismCore|DllImport|Application\.persistentDataPath|Screen\.|WebSocket' decompiled/GameAssembly.single.cs | head -80 > api-usage-grep.txt || true
-          cat api-usage-grep.txt
+          grep -n -E 'DllImport|Live2D|Addressables\.|persistentDataPath|WebSocket' decompiled/GameAssembly.single.cs 2>/dev/null | head -120 > api-usage-grep.txt || true
+          cat api-usage-grep.txt || true
 
       - name: Package decompiled output
         if: always()
