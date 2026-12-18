@@ -41,6 +41,16 @@ jobs:
           set -euo pipefail
           git clone --depth 1 https://github.com/MeikoMei16/AssetRipper-CLI.git arcli
           cd arcli
+          python3 - <<'PY_PATCH'
+          path = 'vendor/assetripper/Source/AssetRipper.Export.UnityProjects/Scripts/ReferenceAssemblies.cs'
+          text = open(path, encoding='utf-8-sig').read()
+          old = 'is "Assembly-CSharp"'
+          assert old in text, 'pattern not found'
+          text = text.replace(old, 'is "Assembly-CSharp" or "GameAssembly"', 1)
+          open(path, 'w', encoding='utf-8').write(text)
+          print('Patched ReferenceAssemblies.cs to treat GameAssembly as a predefined assembly (decompile + script metas).')
+          PY_PATCH
+          grep -n 'GameAssembly' vendor/assetripper/Source/AssetRipper.Export.UnityProjects/Scripts/ReferenceAssemblies.cs | head -5
           dotnet build AssetRipperCLI.slnx -c Release 2>&1 | tee "$GITHUB_WORKSPACE/arcli-build.log"
           find . -name 'AssetRipper.Tools.ExportRunner.dll' -print
 
@@ -49,8 +59,16 @@ jobs:
           set -euo pipefail
           python3 scripts/fetch_mac_build.py input 2>&1 | tee fetch.log
           du -sh input
+          DATA="input/My Dystopian Robot Girlfriend.app/Contents/Resources/Data"
+          ls -la "$DATA" | tee data-list.txt
+          ls -la "$DATA/Managed" | tee managed-list.txt
           ls -la "input/My Dystopian Robot Girlfriend.app/Contents/Resources/Data/Managed/GameAssembly.dll"
           shasum -a 256 mdrg-mac.zip | tee zip-sha256.txt
+          mkdir -p dist
+          cp "$DATA/ScriptingAssemblies.json" dist/ 2>/dev/null || true
+          cp "$DATA/RuntimeInitializeOnLoads.json" dist/ 2>/dev/null || true
+          (cd "$DATA" && zip -qry "$GITHUB_WORKSPACE/dist/mac-managed.zip" Managed ScriptingAssemblies.json 2>/dev/null || zip -qry "$GITHUB_WORKSPACE/dist/mac-managed.zip" Managed) || true
+          ls -lh dist
 
       - name: Inspect game with AssetRipper
         run: |
@@ -107,7 +125,7 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p dist
-          cp inspect.log export.log arcli-build.log fetch.log zip-sha256.txt dist/ 2>/dev/null || true
+          cp inspect.log export.log arcli-build.log fetch.log zip-sha256.txt data-list.txt managed-list.txt dist/ 2>/dev/null || true
           cp output/mdrg/summary.txt output/mdrg/export-manifest.json output/mdrg/failed-assets.json output/mdrg/export-plan.json dist/ 2>/dev/null || true
           if [ -d output/mdrg/Assets/Scripts ] || [ -d output/mdrg/Assets/Plugins ]; then
             (cd output/mdrg && zip -qry "$GITHUB_WORKSPACE/dist/scripts-and-plugins.zip" Assets/Scripts Assets/Plugins ProjectSettings Packages 2>/dev/null || true)
