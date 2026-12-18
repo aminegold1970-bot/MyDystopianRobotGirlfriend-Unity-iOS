@@ -141,13 +141,30 @@ def patch_numerics_ambiguities(project):
 
 
 def insert_alias(text, alias_line):
-    """Insert a using alias right before the first top-level type declaration."""
+    """Insert a using alias after the file's top-level using directives.
+
+    Must not land between an attribute list and the type declaration, which
+    is what anchoring on the `class` keyword would do for `[Serializable]`
+    annotated classes."""
     if alias_line in text:
         return text
-    m = re.search(r"^(?:public |internal |static |sealed |abstract )*(?:class|struct|enum|interface)\b", text, re.M)
-    if not m:
-        return text
-    return text[:m.start()] + alias_line + "\n" + text[m.start():]
+    lines = text.splitlines(keepends=True)
+    insert_at = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("using ") or stripped == "using":
+            insert_at = index + 1
+        elif stripped.startswith("//") or stripped.startswith("#") or stripped == "":
+            continue
+        else:
+            break
+    if insert_at == 0:
+        m = re.search(r"^(?:public |internal |static |sealed |abstract )*(?:class|struct|enum|interface)\b", text, re.M)
+        if not m:
+            return text
+        insert_at = text[:m.start()].count("\n")
+    lines.insert(insert_at, alias_line + "\n")
+    return "".join(lines)
 
 
 def patch_ilspy_artifacts(project):
