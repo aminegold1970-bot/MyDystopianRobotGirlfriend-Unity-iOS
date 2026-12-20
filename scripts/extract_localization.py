@@ -231,8 +231,8 @@ def write_manifest(out_dir, shared, locales):
             has_fonts = loc["fontsMd"] is not None
             w_bool(out, has_fonts)
             if has_fonts:
-                for path, guid, local_id, is_empty, in_res, is_main in loc["fontsMd"]:
-                    w_str(out, path)
+                for font_path, guid, local_id, is_empty, in_res, is_main in loc["fontsMd"]:
+                    w_str(out, font_path)
                     w_str(out, guid)
                     w_i64(out, local_id)
                     w_bool(out, is_empty)
