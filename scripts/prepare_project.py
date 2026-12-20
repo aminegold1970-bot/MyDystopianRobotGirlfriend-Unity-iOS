@@ -489,6 +489,33 @@ def patch_ilspy_artifacts(project):
             save(name, t)
             patched.append((name, "renamed shadowed result variable"))
 
+    # 8) 0.98.2 ModCreatorPopup: ILSpy emitted an inner foreach variable named
+    #    `group` that shadows the enclosing lambda parameter `group` and then
+    #    uses the KeyValuePair as if it were the enum parameter. Rename the
+    #    loop variable inside that lambda only.
+    name = "ModCreatorPopup.cs"
+    text = load(name)
+    old_decl = (
+        "foreach (KeyValuePair<Live2DController.ColoringGroupEnum, Live2DController.ColoringGroup> "
+        "group in controller.GetGroups())"
+    )
+    new_decl = (
+        "foreach (KeyValuePair<Live2DController.ColoringGroupEnum, Live2DController.ColoringGroup> "
+        "groupPair in controller.GetGroups())"
+    )
+    idx = text.find(old_decl)
+    if idx >= 0:
+        end = text.find("});", idx)
+        if end > idx:
+            seg = text[idx:end]
+            if "if (group.Key == group)" in seg and "parts.AddRange(group.Value.Parts);" in seg:
+                new_seg = seg.replace(old_decl, new_decl, 1)
+                new_seg = new_seg.replace("if (group.Key == group)", "if (groupPair.Key == group)", 1)
+                new_seg = new_seg.replace(
+                    "parts.AddRange(group.Value.Parts);", "parts.AddRange(groupPair.Value.Parts);", 1)
+                save(name, text[:idx] + new_seg + text[end:])
+                patched.append((name, "renamed shadowed ColoringGroup foreach variable"))
+
     # 7) 0.98.2 Item.cs imports both System.Diagnostics.CodeAnalysis (for
     #    [NotNullWhen]) and JetBrains.Annotations; a bare [NotNull] is then
     #    ambiguous between the two NotNullAttribute types. Alias it to the

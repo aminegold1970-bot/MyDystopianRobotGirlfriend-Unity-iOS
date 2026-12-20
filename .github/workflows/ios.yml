@@ -369,6 +369,16 @@ jobs:
           du -sh UnityProject/Assets/Resources/mdrg_loc
           cat UnityProject/mdrg-loc-summary.txt
 
+      - name: Verify localization text, font and colour assets
+        id: verify-localization
+        if: always() && steps.prepare.outcome == 'success' && steps.extract-localization.outcome == 'success'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_localization_assets.py \
+            --zip artifacts/mdrg-unity-export/mdrg-unity-export.zip \
+            --project UnityProject | tee verify-localization-assets.log
+
       - name: Unity import project and compile scripts
         id: unity-import
         timeout-minutes: 35
@@ -680,6 +690,7 @@ jobs:
             ${{ runner.temp }}/unity-sample.txt
             prepare.log
             extract-localization.log
+            verify-localization-assets.log
             UnityProject/mdrg-loc-summary.txt
           if-no-files-found: ignore
           retention-days: 3

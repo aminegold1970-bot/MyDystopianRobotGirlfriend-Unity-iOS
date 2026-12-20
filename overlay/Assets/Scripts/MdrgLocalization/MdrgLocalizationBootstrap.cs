@@ -242,6 +242,43 @@ namespace MdrgLocalization
         {
             try
             {
+                Locale selectedLocaleForFonts = LocalizationSettings.SelectedLocale;
+                if (selectedLocaleForFonts != null)
+                {
+                    string fontSummary = "";
+                    bool fontsOk = true;
+                    for (int ft = 0; ft < 5; ft++)
+                    {
+                        LocaleFontMetadata.FontType fontType = (LocaleFontMetadata.FontType)ft;
+                        TMP_FontAsset font = LocaleFontMetadata.GetFont(selectedLocaleForFonts, fontType);
+                        bool hasMaterial = font != null && font.material != null;
+                        bool hasShader = hasMaterial && font.material.shader != null;
+                        int atlasCount = (font != null && font.atlasTextures != null) ? font.atlasTextures.Length : 0;
+                        Texture2D atlas0 = (atlasCount > 0) ? font.atlasTextures[0] : null;
+                        bool hasAtlas = atlas0 != null && atlas0.width > 0 && atlas0.height > 0;
+                        if (font == null || !hasMaterial || !hasShader || !hasAtlas)
+                            fontsOk = false;
+                        fontSummary += " " + fontType + "=" + (font != null ? font.name : "<null>")
+                            + (hasMaterial ? "+mat" : "+NOMAT")
+                            + (hasShader ? "+shader" : "+NOSHADER")
+                            + (hasAtlas ? ("+atlas(" + atlas0.width + "x" + atlas0.height + ")") : "+NOATLAS");
+                    }
+                    string code = selectedLocaleForFonts.Identifier.Code;
+                    bool blackFontarto = code == "ja" || code == "zh-Hans" || code == "ko"
+                        || code == "th" || code == "zh-Hant";
+                    Debug.Log(LogPrefix + "self-test fonts: locale=" + code + " ok=" + fontsOk + fontSummary);
+                    Debug.Log(LogPrefix + "self-test fontarto color rule: locale=" + code
+                        + " -> " + (blackFontarto ? "black" : "white")
+                        + " (LocalizeTextMeshProFont.ApplyLocale)");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(LogPrefix + "font self-test exception: " + ex);
+            }
+
+            try
+            {
                 Locale selected = LocalizationSettings.SelectedLocale;
                 if (selected == null)
                     return;
