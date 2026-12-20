@@ -154,7 +154,7 @@ def scan_metadata(bundles):
                 locales[code] = {
                     "code": code,
                     "localeName": str(display_name),
-                    "sortOrder": int(tree.get("m_SortOrder") or 10000),
+                    "sortOrder": int(tree.get("m_SortOrder") if tree.get("m_SortOrder") is not None else 10000),
                     "useCustom": bool(tree.get("m_UseCustomFormatter") or 0),
                     "customCode": str(tree.get("m_CustomFormatCultureCode") or ""),
                     "nameMd": name_md,

@@ -364,7 +364,8 @@ jobs:
           "$VENV/bin/python" -m pip install --disable-pip-version-check --quiet "UnityPy==1.25.4"
           "$VENV/bin/python" scripts/extract_localization.py UnityProject | tee extract-localization.log
           echo "Localization resources:"
-          ls -lh UnityProject/Assets/Resources/mdrg_loc | head -n 15
+          ls -lh UnityProject/Assets/Resources/mdrg_loc > "$RUNNER_TEMP/mdrg-loc-files.txt"
+          sed -n '1,15p' "$RUNNER_TEMP/mdrg-loc-files.txt"
           du -sh UnityProject/Assets/Resources/mdrg_loc
           cat UnityProject/mdrg-loc-summary.txt
 
