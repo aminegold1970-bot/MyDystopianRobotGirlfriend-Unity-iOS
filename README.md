@@ -1,6 +1,6 @@
 # My Dystopian Robot Girlfriend — native Unity iOS port
 
-Native Unity port of **My Dystopian Robot Girlfriend 0.97.12** (Incontinent Cell),
+Native Unity port of **My Dystopian Robot Girlfriend 0.98.2** (Incontinent Cell),
 reconstructed from the official **macOS Mono** build (which ships the game code as
 managed C# IL in `GameAssembly.dll` + PDBs) and rebuilt for iOS through GitHub Actions.
 

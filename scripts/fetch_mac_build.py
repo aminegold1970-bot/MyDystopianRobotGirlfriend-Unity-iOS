@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Download and extract the pinned macOS Mono build of MDRG 0.97.12.
+"""Download and extract the pinned macOS Mono build of MDRG 0.98.2.
 
-The itch.io download endpoint requires a session cookie and CSRF token; the
-signed R2 URL is then downloaded and extracted with ditto.
+The source is the public pixeldrain file from the official 0.98.2 release
+list (https://pixeldrain.com/l/ScFT3smR). The zip is verified by exact size
+and SHA-256 before extraction with ditto.
 """
 
-import http.cookiejar
-import json
+import hashlib
 import os
-import re
 import subprocess
 import sys
-import urllib.parse
 import urllib.request
 
-GAME_PAGE = "https://incontinentcell.itch.io/factorial-omega"
-MAC_UPLOAD_ID = "9678137"
-EXPECTED_ZIP_SIZE = 586962048
+BUILD_VERSION = "0.98.2"
+DOWNLOAD_URL = "https://pixeldrain.com/api/file/wpdBkezM?download"
+EXPECTED_ZIP_SIZE = 586642293
+EXPECTED_ZIP_SHA256 = "b98c4d0cec67b5aeb4a903514879e90dd12b67853f3f2198935612dc377a3050"
 ZIP_PATH = "mdrg-mac.zip"
 APP_REL = "My Dystopian Robot Girlfriend.app"
 REQUIRED = [
@@ -27,34 +26,12 @@ REQUIRED = [
 ]
 
 
-def signed_url():
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    opener.addheaders = [
-        ("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")
-    ]
-    html = opener.open(GAME_PAGE, timeout=60).read().decode("utf-8", "replace")
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html) or re.search(
-        r'<meta name="csrf_token" value="([^"]+)"', html
-    )
-    if not match:
-        raise RuntimeError("CSRF token not found on game page")
-    csrf = match.group(1)
-    body = urllib.parse.urlencode({"csrf_token": csrf}).encode()
-    request = urllib.request.Request(
-        f"{GAME_PAGE}/file/{MAC_UPLOAD_ID}?source=game_download",
-        data=body,
-        headers={
-            "Referer": GAME_PAGE,
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
-            "X-Requested-With": "XMLHttpRequest",
-        },
-    )
-    response = json.loads(opener.open(request, timeout=60).read())
-    url = response.get("url")
-    if not url:
-        raise RuntimeError(f"Download response has no url: {response}")
-    return url
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def download(url, destination):
@@ -62,6 +39,7 @@ def download(url, destination):
         url,
         headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"},
     )
+    digest = hashlib.sha256()
     with urllib.request.urlopen(request, timeout=120) as response, open(destination + ".part", "wb") as out:
         total = 0
         length_header = response.headers.get("Content-Length")
@@ -71,13 +49,19 @@ def download(url, destination):
             if not chunk:
                 break
             out.write(chunk)
+            digest.update(chunk)
             total += len(chunk)
             if total % (32 * 1024 * 1024) < 1024 * 1024:
                 print(f"  downloaded {total / 1048576:.1f} MiB", flush=True)
     if expected is not None and total != expected:
         raise RuntimeError(f"truncated download: got {total}, expected {expected}")
+    if total != EXPECTED_ZIP_SIZE:
+        raise RuntimeError(f"Unexpected zip size {total}, expected {EXPECTED_ZIP_SIZE}")
+    actual_sha = digest.hexdigest()
+    if actual_sha != EXPECTED_ZIP_SHA256:
+        raise RuntimeError(f"Unexpected zip sha256 {actual_sha}, expected {EXPECTED_ZIP_SHA256}")
     os.replace(destination + ".part", destination)
-    print(f"Downloaded {total} bytes to {destination}", flush=True)
+    print(f"Downloaded {total} bytes to {destination} (sha256 ok)", flush=True)
     return total
 
 
@@ -87,15 +71,15 @@ def main():
     zip_path = os.path.join(workdir, ZIP_PATH)
     os.makedirs(out_root, exist_ok=True)
 
-    if not os.path.isfile(zip_path) or os.path.getsize(zip_path) != EXPECTED_ZIP_SIZE:
-        print("Requesting signed download URL from itch.io...", flush=True)
-        url = signed_url()
-        print("Downloading macOS build (upload %s)..." % MAC_UPLOAD_ID, flush=True)
-        size = download(url, zip_path)
-        if size != EXPECTED_ZIP_SIZE:
-            raise RuntimeError(f"Unexpected zip size {size}, expected {EXPECTED_ZIP_SIZE}")
+    cached = False
+    if os.path.isfile(zip_path) and os.path.getsize(zip_path) == EXPECTED_ZIP_SIZE:
+        print("Checking cached zip sha256...", flush=True)
+        cached = sha256_file(zip_path) == EXPECTED_ZIP_SHA256
+    if not cached:
+        print(f"Downloading MDRG {BUILD_VERSION} macOS build from pixeldrain...", flush=True)
+        download(DOWNLOAD_URL, zip_path)
     else:
-        print("Using cached zip", flush=True)
+        print("Using verified cached zip", flush=True)
 
     app_path = os.path.join(out_root, APP_REL)
     if not all(os.path.exists(os.path.join(out_root, rel)) for rel in REQUIRED):

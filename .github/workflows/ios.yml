@@ -22,7 +22,7 @@ on:
       version:
         description: Marketing version
         required: false
-        default: 0.97.12
+        default: 0.98.2
       build_number:
         description: Build number
         required: false
@@ -48,8 +48,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  UNITY_VERSION: "6000.3.8f1"
-  UNITY_CHANGESET: "1c7db571dde0"
+  UNITY_VERSION: "6000.3.30f1"
+  UNITY_CHANGESET: "2fdaaa454674"
 
 jobs:
   build:
@@ -61,7 +61,7 @@ jobs:
       IOS_MODE: ${{ inputs.mode || 'compile' }}
       EXPORT_RUN_ID: ${{ inputs.export_run_id || '50213768991' }}
       IOS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.incontinentcell.mdrg' }}
-      IOS_BUNDLE_VERSION: ${{ inputs.version || '0.97.12' }}
+      IOS_BUNDLE_VERSION: ${{ inputs.version || '0.98.2' }}
       IOS_BUILD_NUMBER: ${{ inputs.build_number || '1' }}
       IOS_TARGET_OS: "13.0"
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}

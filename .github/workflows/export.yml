@@ -54,7 +54,7 @@ jobs:
           dotnet build AssetRipperCLI.slnx -c Release 2>&1 | tee "$GITHUB_WORKSPACE/arcli-build.log"
           find . -name 'AssetRipper.Tools.ExportRunner.dll' -print
 
-      - name: Fetch MDRG 0.97.12 Mac Mono build
+      - name: Fetch MDRG 0.98.2 Mac Mono build
         run: |
           set -euo pipefail
           python3 scripts/fetch_mac_build.py input 2>&1 | tee fetch.log

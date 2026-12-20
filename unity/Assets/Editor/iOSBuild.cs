@@ -14,7 +14,7 @@ using UnityEngine.Rendering;
 public static class iOSBuild
 {
 	private const string DefaultBundleId = "com.incontinentcell.mdrg";
-	private const string DefaultVersion = "0.97.12";
+	private const string DefaultVersion = "0.98.2";
 	private const string DefaultBuildNumber = "1";
 	private const string DefaultTargetOs = "13.0";
 	private const string DefaultProductName = "My Dystopian Robot Girlfriend";
