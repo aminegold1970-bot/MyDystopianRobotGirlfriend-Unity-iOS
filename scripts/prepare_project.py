@@ -68,19 +68,72 @@ def rename_reference_resources(project):
     res = os.path.join(project, "Assets", "Resources")
     src = os.path.join(res, "_r")
     dst = os.path.join(res, "_R")
-    if not os.path.isdir(src) or os.path.exists(dst):
+    if not os.path.isdir(src):
         return 0
-    # Two-step rename so this is a real case change on case-insensitive APFS too.
+    # On the case-insensitive macOS runner os.path.exists(dst) is True while only
+    # `_r` exists, so never test dst before the rename. Move src aside first; if a
+    # genuinely separate `_R` still exists after that, keep both untouched.
     tmp = os.path.join(res, "_R_case_tmp")
     if os.path.exists(tmp):
         shutil.rmtree(tmp)
     os.rename(src, tmp)
+    if os.path.exists(dst):
+        os.rename(tmp, src)
+        return 0
     os.rename(tmp, dst)
-    for src_meta, dst_meta in ((src + ".meta", dst + ".meta"), (tmp + ".meta", dst + ".meta")):
-        if os.path.isfile(src_meta) and not os.path.exists(dst_meta):
-            os.rename(src_meta, dst_meta)
-            break
+    src_meta = src + ".meta"
+    if os.path.isfile(src_meta):
+        tmp_meta = os.path.join(res, "_R_case_tmp.meta")
+        if os.path.exists(tmp_meta):
+            os.remove(tmp_meta)
+        os.rename(src_meta, tmp_meta)
+        if not os.path.exists(dst + ".meta"):
+            os.rename(tmp_meta, dst + ".meta")
+        else:
+            os.rename(tmp_meta, src_meta)
     return sum(len(files) for _, _, files in os.walk(dst))
+
+
+def repair_wav_headers(project):
+    """AssetRipper wrote five PCM .wav files with zeroed RIFF/data sizes, which
+    makes Unity's FMOD importer reject them. Restore both sizes from file length."""
+    assets = os.path.join(project, "Assets")
+    repaired = []
+    for root, dirs, files in os.walk(assets):
+        for name in sorted(files):
+            if not name.lower().endswith(".wav"):
+                continue
+            path = os.path.join(root, name)
+            with open(path, "r+b") as f:
+                head = f.read(12)
+                if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+                    continue
+                f.seek(0, os.SEEK_END)
+                total = f.tell()
+                f.seek(12)
+                data_pos = None
+                data_size = None
+                while True:
+                    hdr = f.read(8)
+                    if len(hdr) < 8:
+                        break
+                    cid, size = hdr[:4], int.from_bytes(hdr[4:8], "little")
+                    if cid == b"data":
+                        data_pos = f.tell()
+                        data_size = size
+                        break
+                    next_pos = f.tell() + size + (size & 1)
+                    if next_pos > total:
+                        break
+                    f.seek(next_pos)
+                if data_pos is None or data_size != 0 or total <= data_pos:
+                    continue
+                f.seek(4)
+                f.write((total - 8).to_bytes(4, "little"))
+                f.seek(data_pos - 4)
+                f.write((total - data_pos).to_bytes(4, "little"))
+            repaired.append(name)
+    return repaired
 
 
 # AssetRipper flattened the music filenames in a few places (e.g. renamed
@@ -519,6 +572,9 @@ def main():
 
     ref_files = rename_reference_resources(project)
     print("renamed Assets/Resources/_r -> _R (%d files)" % ref_files)
+
+    wav_files = repair_wav_headers(project)
+    print("repaired %d zero-size WAV headers: %s" % (len(wav_files), ", ".join(wav_files)))
 
     music_files = wire_music_resources(project)
     print("wired %d music clips into Resources/mdrg_music" % music_files)
