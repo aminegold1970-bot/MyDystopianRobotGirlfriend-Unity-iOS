@@ -1,3 +1,7 @@
+#import <Foundation/Foundation.h>
+#include <stdlib.h>
+#include <string.h>
+
 extern "C"
 {
     const char* getPreferredLanguage()

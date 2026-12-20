@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import unicodedata
 import zipfile
 
 EXPORT_PREFIX = "mdrg/ExportedProject/"
@@ -80,6 +81,164 @@ def rename_reference_resources(project):
             os.rename(src_meta, dst_meta)
             break
     return sum(len(files) for _, _, files in os.walk(dst))
+
+
+# AssetRipper flattened the music filenames in a few places (e.g. renamed
+# "KÆDO" to "KAEDO" and dropped/added bits); these two do not match by name.
+MUSIC_SPECIAL_MATCHES = {
+    "Light M. - Daybreak With You": "Light M - Daybreak With You (Update)",
+    "Clair de lune": "Sheep - Clair de lune",
+}
+
+
+def _norm_music_name(name):
+    text = name.replace("\u251c\u00e5", "ae").replace("\u00c6", "ae").replace("\u00e6", "ae")
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def build_music_mapping(asset_names, ogg_basenames):
+    """Match every MusicWithInfo asset name to exactly one exported .ogg file."""
+    by_norm = {}
+    for base in ogg_basenames:
+        by_norm.setdefault(_norm_music_name(base), []).append(base)
+
+    mapping = {}
+    problems = []
+    for name in asset_names:
+        special = MUSIC_SPECIAL_MATCHES.get(name)
+        if special is not None:
+            if special in ogg_basenames:
+                mapping[name] = special
+            else:
+                problems.append((name, "special match %r not found" % special))
+            continue
+        candidates = by_norm.get(_norm_music_name(name), [])
+        if len(candidates) == 1:
+            mapping[name] = candidates[0]
+        else:
+            problems.append((name, "candidates=%r" % (candidates,)))
+    return mapping, problems
+
+
+def wire_music_resources(project):
+    """The original project streamed songs through Addressables, which cannot be
+    rebuilt from the AssetRipper export (no AddressableAssetsData and the bundles
+    are macOS-only). Move each exported .ogg into Resources under the GUID its
+    MusicWithInfo asset references and patch the two loaders to use Resources.Load,
+    so the game soundtrack works offline on iOS without Addressables."""
+    mono_dir = os.path.join(project, "Assets", "MonoBehaviour")
+    music_root = os.path.join(project, "Assets", "ResourcesOutside", "Music")
+    if not os.path.isdir(mono_dir) or not os.path.isdir(music_root):
+        print("music wiring skipped: missing", mono_dir, "or", music_root)
+        return 0
+
+    assets = []
+    for name in sorted(os.listdir(mono_dir)):
+        if not name.endswith(".asset"):
+            continue
+        path = os.path.join(mono_dir, name)
+        text = open(path, encoding="utf-8", errors="replace").read()
+        if "ClipReference:" not in text:
+            continue
+        m_guid = re.search(r"ClipReference:\s*\n\s*m_AssetGUID:\s*([0-9a-f]{32})", text)
+        m_name = re.search(r"^  m_Name: (.*)$", text, re.M)
+        if not m_guid or not m_name:
+            continue
+        assets.append((m_name.group(1).strip(), m_guid.group(1)))
+
+    oggs = {}
+    for root, dirs, files in os.walk(music_root):
+        dirs.sort()
+        for f in sorted(files):
+            if f.lower().endswith(".ogg"):
+                oggs[f[:-4]] = os.path.join(root, f)
+
+    mapping, problems = build_music_mapping([a[0] for a in assets], sorted(oggs))
+    if problems:
+        raise RuntimeError("music asset matching failed: %r" % (problems[:10],))
+
+    res_dir = os.path.join(project, "Assets", "Resources", "mdrg_music")
+    os.makedirs(res_dir, exist_ok=True)
+    seen_guids = set()
+    moved = 0
+    for asset_name, clip_guid in assets:
+        if clip_guid in seen_guids:
+            raise RuntimeError("duplicate ClipReference guid for %r" % asset_name)
+        seen_guids.add(clip_guid)
+        src = oggs[mapping[asset_name]]
+        dst = os.path.join(res_dir, clip_guid + ".ogg")
+        if os.path.exists(dst):
+            os.remove(dst)
+        shutil.move(src, dst)
+        src_meta = src + ".meta"
+        if os.path.isfile(src_meta):
+            os.remove(src_meta)
+        moved += 1
+
+    scripts = os.path.join(project, "Assets", "Scripts", "GameAssembly")
+
+    def patch_script(filename, old, new):
+        path = os.path.join(scripts, filename)
+        if not os.path.isfile(path):
+            raise RuntimeError("missing game script " + filename)
+        text = open(path, encoding="utf-8", errors="replace").read()
+        if old not in text:
+            raise RuntimeError("unexpected %s content: patch anchor not found" % filename)
+        if new not in text:
+            text = text.replace(old, new, 1)
+            open(path, "w", encoding="utf-8", newline="").write(text)
+
+    patch_script(
+        "MusicWithInfo.cs",
+        "\tpublic async UniTask<AudioClipDisposableWrapper> GetAudioClip()\n"
+        "\t{\n"
+        "\t\tAsyncOperationHandle<AudioClip> handle = Addressables.LoadAssetAsync<AudioClip>(ClipReference);\n"
+        "\t\tawait handle;\n"
+        "\t\treturn new AudioClipWrapperAddressables(handle.Result, handle);\n"
+        "\t}\n",
+        "\tpublic AudioClip LoadClipFromResources()\n"
+        "\t{\n"
+        "\t\tstring guid = ((ClipReference != null) ? ClipReference.AssetGUID : null);\n"
+        "\t\tif (string.IsNullOrEmpty(guid))\n"
+        "\t\t{\n"
+        "\t\t\treturn null;\n"
+        "\t\t}\n"
+        "\t\treturn Resources.Load<AudioClip>(\"mdrg_music/\" + guid);\n"
+        "\t}\n"
+        "\n"
+        "\tpublic async UniTask<AudioClipDisposableWrapper> GetAudioClip()\n"
+        "\t{\n"
+        "\t\tawait UniTask.Yield();\n"
+        "\t\treturn new AudioClipWrapperAddressables(LoadClipFromResources(), default(AsyncOperationHandle<AudioClip>));\n"
+        "\t}\n",
+    )
+    patch_script(
+        "SoundSingleton.cs",
+        "\t\t\t\tReleaseCurrentHandle();\n"
+        "\t\t\t\t_currentHandle = Addressables.LoadAssetAsync<AudioClip>(Option.MusicWithInfo.GetClipReference());\n"
+        "\t\t\t\tyield return _currentHandle;\n"
+        "\t\t\t\tif (_currentHandle.Status != AsyncOperationStatus.Succeeded)\n"
+        "\t\t\t\t{\n"
+        "\t\t\t\t\tDebug.LogError(\"Loading song \" + Option.MusicWithInfo.NameInfo + \" failed!\");\n"
+        "\t\t\t\t\tyield return WaitForSecondCache.Seconds1;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\telse\n"
+        "\t\t\t\t{\n"
+        "\t\t\t\t\tAudioClip result = _currentHandle.Result;\n",
+        "\t\t\t\tReleaseCurrentHandle();\n"
+        "\t\t\t\tAudioClip result = Option.MusicWithInfo.LoadClipFromResources();\n"
+        "\t\t\t\tif (result == null)\n"
+        "\t\t\t\t{\n"
+        "\t\t\t\t\tDebug.LogError(\"Loading song \" + Option.MusicWithInfo.NameInfo + \" failed!\");\n"
+        "\t\t\t\t\tyield return WaitForSecondCache.Seconds1;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\telse\n"
+        "\t\t\t\t{\n",
+    )
+    print("wired %d songs into Assets/Resources/mdrg_music (Resources.Load)" % moved)
+    return moved
 
 
 def drop_paths(project):
@@ -360,6 +519,9 @@ def main():
 
     ref_files = rename_reference_resources(project)
     print("renamed Assets/Resources/_r -> _R (%d files)" % ref_files)
+
+    music_files = wire_music_resources(project)
+    print("wired %d music clips into Resources/mdrg_music" % music_files)
 
     patched = enable_editor_for_plugins(project)
     print("enabled Editor platform for %d plugin metas" % patched)
