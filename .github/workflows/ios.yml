@@ -354,6 +354,20 @@ jobs:
           python3 scripts/prepare_project.py artifacts/mdrg-unity-export/mdrg-unity-export.zip UnityProject | tee prepare.log
           echo "Prepared UnityProject: $(find UnityProject/Assets -type f | wc -l | tr -d ' ') files under Assets"
 
+      - name: Extract localization tables from Addressables bundles
+        id: extract-localization
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/unitypy-venv"
+          python3 -m venv "$VENV"
+          "$VENV/bin/python" -m pip install --disable-pip-version-check --quiet "UnityPy==1.25.4"
+          "$VENV/bin/python" scripts/extract_localization.py UnityProject | tee extract-localization.log
+          echo "Localization resources:"
+          ls -lh UnityProject/Assets/Resources/mdrg_loc | head -n 15
+          du -sh UnityProject/Assets/Resources/mdrg_loc
+          cat UnityProject/mdrg-loc-summary.txt
+
       - name: Unity import project and compile scripts
         id: unity-import
         timeout-minutes: 35
@@ -642,11 +656,13 @@ jobs:
             ${{ runner.temp }}/unity-*.log
             ${{ runner.temp }}/unity-sample.txt
             prepare.log
+            extract-localization.log
+            UnityProject/mdrg-loc-summary.txt
           if-no-files-found: ignore
           retention-days: 3
 
       - name: Save Unity project Library cache
-        if: always() && steps.prepare.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
+        if: always() && steps.prepare.outcome == 'success' && steps.extract-localization.outcome == 'success' && steps.library-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: UnityProject/Library
