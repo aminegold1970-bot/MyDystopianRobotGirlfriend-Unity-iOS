@@ -7,11 +7,12 @@ managed C# IL in `GameAssembly.dll` + PDBs) and rebuilt for iOS through GitHub A
 ## Pipeline
 
 1. `scripts/fetch_mac_build.py` downloads and extracts the pinned macOS Mono build
-   (itch.io upload `9678137`).
+   from the official 0.98.2 release list
+   (pixeldrain `ScFT3smR`, file `wpdBkezM`), verified by size and SHA-256.
 2. GitHub Actions runs AssetRipper CLI `full-project` export on the Mac app bundle to
    reconstruct a Unity 6000.3 project with assets, scenes, decompiled scripts and
    managed plugin assemblies.
-3. A Unity `6000.3.8f1` batch build (with iOS Build Support) produces the Xcode project,
+3. A Unity `6000.3.30f1` batch build (with iOS Build Support) produces the Xcode project,
    archived unsigned into an IPA.
 
 ## Workflows
