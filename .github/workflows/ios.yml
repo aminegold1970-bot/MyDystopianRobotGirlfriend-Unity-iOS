@@ -14,7 +14,7 @@ on:
       export_run_id:
         description: "Actions run ID that contains the mdrg-unity-export artifact"
         required: false
-        default: "50213768991"
+        default: "50658860288"
       bundle_id:
         description: Bundle identifier
         required: false
@@ -59,7 +59,7 @@ jobs:
     env:
       RUNNER_LABEL: ${{ inputs.runner || 'macos-26-intel' }}
       IOS_MODE: ${{ inputs.mode || 'compile' }}
-      EXPORT_RUN_ID: ${{ inputs.export_run_id || '50213768991' }}
+      EXPORT_RUN_ID: ${{ inputs.export_run_id || '50658860288' }}
       IOS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.incontinentcell.mdrg' }}
       IOS_BUNDLE_VERSION: ${{ inputs.version || '0.98.2' }}
       IOS_BUILD_NUMBER: ${{ inputs.build_number || '1' }}
