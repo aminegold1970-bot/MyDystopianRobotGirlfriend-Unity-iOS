@@ -489,6 +489,23 @@ def patch_ilspy_artifacts(project):
             save(name, t)
             patched.append((name, "renamed shadowed result variable"))
 
+    # 7) 0.98.2 Item.cs imports both System.Diagnostics.CodeAnalysis (for
+    #    [NotNullWhen]) and JetBrains.Annotations; a bare [NotNull] is then
+    #    ambiguous between the two NotNullAttribute types. Alias it to the
+    #    JetBrains annotation used throughout the game.
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".cs"):
+            continue
+        text = load(name)
+        if "using System.Diagnostics.CodeAnalysis;" not in text or "using JetBrains.Annotations;" not in text:
+            continue
+        code = re.sub(r"//[^\n]*", "", text)
+        if re.search(r"(?<![.\w])NotNull\b", code) and "using NotNull = " not in text:
+            new_text = insert_alias(text, "using NotNull = JetBrains.Annotations.NotNullAttribute;")
+            if new_text != text:
+                save(name, new_text)
+                patched.append((name, "NotNull annotation alias"))
+
     # 6) GameStaticGui: avoid ZString's ReadOnlySpan/IBufferWriter API, which
     #    ZString references from mscorlib in a way Roslyn can't resolve here.
     name = "GameStaticGui.cs"
