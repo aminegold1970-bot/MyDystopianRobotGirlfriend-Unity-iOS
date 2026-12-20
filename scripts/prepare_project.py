@@ -59,6 +59,29 @@ def extract_export(zip_path, dest):
     return count, total
 
 
+def rename_reference_resources(project):
+    """The game's automatic reference loader (IC.AutomaticReference.ReferenceSO.TryLoad)
+    loads wrapper ScriptableObjects with Resources.Load("_R/<guid><localId>"). The
+    AssetRipper export stored that folder as lowercase `_r`; iOS resource paths are
+    case-sensitive, so rename it to the exact casing the loader expects."""
+    res = os.path.join(project, "Assets", "Resources")
+    src = os.path.join(res, "_r")
+    dst = os.path.join(res, "_R")
+    if not os.path.isdir(src) or os.path.exists(dst):
+        return 0
+    # Two-step rename so this is a real case change on case-insensitive APFS too.
+    tmp = os.path.join(res, "_R_case_tmp")
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp)
+    os.rename(src, tmp)
+    os.rename(tmp, dst)
+    for src_meta, dst_meta in ((src + ".meta", dst + ".meta"), (tmp + ".meta", dst + ".meta")):
+        if os.path.isfile(src_meta) and not os.path.exists(dst_meta):
+            os.rename(src_meta, dst_meta)
+            break
+    return sum(len(files) for _, _, files in os.walk(dst))
+
+
 def drop_paths(project):
     removed = []
     for rel in sorted(DROP_FILES):
@@ -334,6 +357,9 @@ def main():
 
     removed = drop_paths(project)
     print("removed %d conflicting files: %s" % (len(removed), removed))
+
+    ref_files = rename_reference_resources(project)
+    print("renamed Assets/Resources/_r -> _R (%d files)" % ref_files)
 
     patched = enable_editor_for_plugins(project)
     print("enabled Editor platform for %d plugin metas" % patched)
