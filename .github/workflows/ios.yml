@@ -456,26 +456,26 @@ jobs:
             grep -n -E 'error CS[0-9]+|Scripts have compiler errors|Compilation failed' "$LOG" | head -n 300 || true
             echo "### Context for compile errors"
             python3 - <<'PY'
-          import re, os
+          import os, re
           log = os.environ.get('LOG')
           seen = set()
           if log and os.path.isfile(log):
-          text = open(log, encoding='utf-8', errors='replace').read()
-          for m in re.finditer(r'(Assets/[^\s(]+\.cs)\((\d+),(\d+)\): error CS\d+', text):
-          rel, ln = m.group(1), int(m.group(2))
-          key = (rel, ln // 15)
-          if key in seen:
-          continue
-          seen.add(key)
-          path = os.path.join('UnityProject', rel)
-          if not os.path.isfile(path):
-          continue
-          lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
-          lo, hi = max(1, ln - 12), min(len(lines), ln + 12)
-          print('--- %s:%d ---' % (rel, ln))
-          for i in range(lo, hi + 1):
-          print('%s%5d: %s' % ('>>' if i == ln else '  ', i, lines[i - 1]))
-PY
+              text = open(log, encoding='utf-8', errors='replace').read()
+              for m in re.finditer(r'(Assets/[^\s(]+\.cs)\((\d+),(\d+)\): error CS\d+', text):
+                  rel, ln = m.group(1), int(m.group(2))
+                  key = (rel, ln // 15)
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  path = os.path.join('UnityProject', rel)
+                  if not os.path.isfile(path):
+                      continue
+                  lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
+                  lo, hi = max(1, ln - 12), min(len(lines), ln + 12)
+                  print('--- %s:%d ---' % (rel, ln))
+                  for i in range(lo, hi + 1):
+                      print('%s%5d: %s' % ('>>' if i == ln else '  ', i, lines[i - 1]))
+          PY
             echo "### Script compilation summary"
             grep -n -E 'Compiling|CompileScripts|Assembly-CSharp' "$LOG" | tail -n 40 || true
           else
