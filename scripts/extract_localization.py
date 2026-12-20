@@ -22,8 +22,16 @@ import time
 
 MANIFEST_MAGIC = 0x4D445247
 TABLE_MAGIC = 0x4D445431
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 GUID_RE = re.compile(r"^[0-9a-f]{32}$")
+FONT_REF_KEYS = (
+    "mainFontRef",
+    "commisionerFontRef",
+    "notoSansFontRef",
+    "fontartoFontRef",
+    "monospaceFontRef",
+)
+EMPTY_FONT_REF = ("", "", 0, True, False, False)
 
 
 def log(msg):
@@ -125,6 +133,7 @@ def scan_metadata(bundles):
                 name_md = None
                 progress_md = None
                 chars_md = None
+                fonts_md = None
                 fallback_pid = None
                 for item in ((tree.get("m_Metadata") or {}).get("m_Items") or []):
                     ref = refs.get(item.get("rid"))
@@ -144,6 +153,19 @@ def scan_metadata(bundles):
                         )
                     elif cls == "Characters":
                         chars_md = data.get("characters") or ""
+                    elif cls == "LocaleFontMetadata":
+                        refs_out = []
+                        for key in FONT_REF_KEYS:
+                            loader = ((data.get(key) or {}).get("resourcesReferenceLoader") or {})
+                            refs_out.append((
+                                str(loader.get("path") or ""),
+                                str(loader.get("assetGuid") or "").lower(),
+                                int(loader.get("assetLocalId") or 0),
+                                bool(loader.get("isEmpty") or 0),
+                                bool(loader.get("isInResourcesFolder") or 0),
+                                bool(loader.get("isMainAsset") or 0),
+                            ))
+                        fonts_md = refs_out
                     elif cls == "FallbackLocale":
                         fb = data.get("m_Locale") or {}
                         pid = fb.get("m_PathID")
@@ -160,6 +182,7 @@ def scan_metadata(bundles):
                     "nameMd": name_md,
                     "progressMd": progress_md,
                     "charsMd": chars_md,
+                    "fontsMd": fonts_md,
                     "fallbackPid": fallback_pid,
                     "fallbackCode": "",
                 }
@@ -205,6 +228,16 @@ def write_manifest(out_dir, shared, locales):
             w_bool(out, has_chars)
             if has_chars:
                 w_str(out, loc["charsMd"])
+            has_fonts = loc["fontsMd"] is not None
+            w_bool(out, has_fonts)
+            if has_fonts:
+                for path, guid, local_id, is_empty, in_res, is_main in loc["fontsMd"]:
+                    w_str(out, path)
+                    w_str(out, guid)
+                    w_i64(out, local_id)
+                    w_bool(out, is_empty)
+                    w_bool(out, in_res)
+                    w_bool(out, is_main)
             w_str(out, loc["fallbackCode"])
         w_i32(out, len(shared_list))
         for guid, info in shared_list:
@@ -367,7 +400,7 @@ def main():
         "unknown entry ids: %d" % stats["unknown_entry_ids"],
         "missing locale/collection pairs: %d" % len(missing_pairs),
         "resource files: %d, %.1f MB" % (file_count, total_size / 1e6),
-        "locale list: %s" % ", ".join("%s(sort=%d,fb=%s)" % (l["code"], l["sortOrder"], l["fallbackCode"] or "-") for l in locale_list),
+        "locale list: %s" % ", ".join("%s(sort=%d,fb=%s,fonts=%s)" % (l["code"], l["sortOrder"], l["fallbackCode"] or "-", ",".join(k for k, v in zip(FONT_REF_KEYS, l["fontsMd"] or []) if not v[3]) or "-") for l in locale_list),
         "shared list: %s" % ", ".join("%s(%d)" % (info["name"], len(info["entries"])) for _guid, info in shared_list),
     ]
     for line in summary_lines:
